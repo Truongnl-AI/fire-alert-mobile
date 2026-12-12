@@ -13,7 +13,7 @@ const gatewayEventSchema = z.object({
   raw_signal_code: z.string().min(1),
   signal_state: z.string().min(1),
   is_replayed: z.boolean().optional(),
-  metadata: z.record(z.unknown()).optional(),
+  metadata: z.record(z.string(), z.unknown()).optional(),
 });
 
 const gatewayHeartbeatSchema = z.object({
@@ -21,8 +21,8 @@ const gatewayHeartbeatSchema = z.object({
   building_id: z.string().min(1),
   sent_at: z.string().datetime(),
   sequence_no: z.number().int().nonnegative().optional(),
-  channel_states: z.record(z.string()).optional(),
-  telemetry: z.record(z.unknown()).optional(),
+  channel_states: z.record(z.string(), z.string()).optional(),
+  telemetry: z.record(z.string(), z.unknown()).optional(),
 });
 
 function readHeader(val: string | string[] | undefined): string | undefined {
