@@ -1,0 +1,132 @@
+name: FAM Deploy to AWS Trial (Manual Gate + OIDC)
+
+on:
+  workflow_dispatch:
+    inputs:
+      deploy_admin_portal:
+        description: "Deploy Admin Portal SPA to S3 + CloudFront"
+        type: boolean
+        default: true
+      change_reason:
+        description: "Change ticket / reason for trial deployment"
+        type: string
+        required: true
+        default: "Routine trial release"
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: fam-deploy-trial
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: ap-southeast-1
+  ECR_REPOSITORY: fam-trial-api
+  ECS_CLUSTER: fam-trial-cluster
+  ECS_SERVICE: fam-trial-api-service
+  ECS_TASK_FAMILY: fam-trial-api
+  CONTAINER_NAME: fam-api
+
+jobs:
+  deploy-trial:
+    name: Build, Push Immutable Digest & Deploy (Trial)
+    runs-on: ubuntu-latest
+    # Requires GitHub Environment 'trial' with Required Reviewers approval gate
+    environment: trial
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials via OIDC (No Static Keys)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_TRIAL_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          role-session-name: fam-gh-deploy-trial
+
+      - name: Login to Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build and push Backend Docker image (immutable digest)
+        id: build-image
+        env:
+          ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          IMAGE_TAG: sha-${{ github.sha }}
+        run: |
+          IMAGE_URI="${ECR_REGISTRY}/${ECR_REPOSITORY}:${IMAGE_TAG}"
+          docker build -t "${IMAGE_URI}" -f src/backend/Dockerfile src/backend
+          docker push "${IMAGE_URI}"
+          DIGEST=$(docker inspect --format='{{index .RepoDigests 0}}' "${IMAGE_URI}")
+          echo "image_digest=${DIGEST}" >> "$GITHUB_OUTPUT"
+          echo "Pushed immutable image: ${DIGEST}"
+
+      - name: Register new ECS Task Definition & Deploy
+        env:
+          IMAGE_DIGEST: ${{ steps.build-image.outputs.image_digest }}
+        run: |
+          aws ecs describe-task-definition \
+            --task-definition "${ECS_TASK_FAMILY}" \
+            --query 'taskDefinition' > task-def-current.json
+
+          jq --arg IMG "${IMAGE_DIGEST}" --arg CNAME "${CONTAINER_NAME}" '
+            del(.taskDefinitionArn, .revision, .status, .requiresAttributes, .compatibilities, .registeredAt, .registeredBy)
+            | .containerDefinitions |= map(if .name == $CNAME then .image = $IMG else . end)
+          ' task-def-current.json > task-def-new.json
+
+          NEW_TD_ARN=$(aws ecs register-task-definition \
+            --cli-input-json file://task-def-new.json \
+            --query 'taskDefinition.taskDefinitionArn' \
+            --output text)
+
+          aws ecs update-service \
+            --cluster "${ECS_CLUSTER}" \
+            --service "${ECS_SERVICE}" \
+            --task-definition "${NEW_TD_ARN}" \
+            --force-new-deployment
+
+          aws ecs wait services-stable \
+            --cluster "${ECS_CLUSTER}" \
+            --services "${ECS_SERVICE}"
+
+      - name: Verify Backend health check (/health/ready)
+        if: ${{ vars.TRIAL_API_BASE_URL != '' }}
+        run: |
+          curl -fsS --retry 5 --retry-delay 5 "${{ vars.TRIAL_API_BASE_URL }}/health/ready"
+
+      - name: Setup Node.js 20 for Admin Portal
+        if: ${{ inputs.deploy_admin_portal }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: src/admin-portal/package-lock.json
+
+      - name: Build Admin Portal SPA
+        if: ${{ inputs.deploy_admin_portal }}
+        working-directory: src/admin-portal
+        env:
+          VITE_API_BASE_URL: ${{ vars.TRIAL_API_BASE_URL }}
+        run: |
+          npm ci
+          npm run typecheck
+          npm run build
+
+      - name: Sync Admin Portal to S3 & Invalidate CloudFront
+        if: ${{ inputs.deploy_admin_portal }}
+        run: |
+          # Upload hashed assets first with long immutable cache
+          aws s3 sync src/admin-portal/dist "s3://${{ vars.TRIAL_ADMIN_S3_BUCKET }}" \
+            --delete \
+            --exclude "index.html" \
+            --cache-control "public, max-age=31536000, immutable"
+
+          # Upload index.html last with no-cache for atomic SPA rollout
+          aws s3 cp src/admin-portal/dist/index.html "s3://${{ vars.TRIAL_ADMIN_S3_BUCKET }}/index.html" \
+            --cache-control "no-cache, no-store, must-revalidate"
+
+          aws cloudfront create-invalidation \
+            --distribution-id "${{ vars.TRIAL_ADMIN_CF_DIST_ID }}" \
+            --paths "/index.html"

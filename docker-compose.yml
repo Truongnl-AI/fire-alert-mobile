@@ -1,0 +1,63 @@
+# Fire Alert Mobile System (FAM) - Local Development & Testing Infrastructure
+# Baseline: PostgreSQL 16 + LocalStack (SQS only). NO Redis (per Contract Freeze #3 for trial).
+# Usage:
+#   cp .env.example .env
+#   docker compose up -d
+#   docker compose ps
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: fam-postgres
+    restart: unless-stopped
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-fam_dev}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-fam_dev_local_only}
+      POSTGRES_DB: ${POSTGRES_DB:-fam_db}
+      TZ: UTC
+    volumes:
+      - fam_pgdata:/var/lib/postgresql/data
+      - ./src/backend/db/migrations:/fam/migrations:ro
+      - ./src/backend/db/seeds:/fam/seeds:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-fam_dev} -d ${POSTGRES_DB:-fam_db}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+    networks:
+      - fam-net
+
+  localstack:
+    image: localstack/localstack:3
+    container_name: fam-localstack
+    restart: unless-stopped
+    ports:
+      - "4566:4566"
+    environment:
+      SERVICES: sqs
+      AWS_DEFAULT_REGION: ${AWS_REGION:-ap-southeast-1}
+      DEFAULT_REGION: ${AWS_REGION:-ap-southeast-1}
+      EAGER_SERVICE_LOADING: 1
+      LS_LOG: warn
+    volumes:
+      - ./infra/local/init-sqs.sh:/etc/localstack/init/ready.d/init-sqs.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "awslocal sqs list-queues --region ${AWS_REGION:-ap-southeast-1} >/dev/null 2>&1"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+      start_period: 10s
+    networks:
+      - fam-net
+
+volumes:
+  fam_pgdata:
+    name: fam_pgdata
+
+networks:
+  fam-net:
+    name: fam-net
+    driver: bridge

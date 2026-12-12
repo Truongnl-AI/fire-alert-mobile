@@ -1,0 +1,126 @@
+name: FAM CI (Static Checks, Build & Tests)
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fam-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: Backend (Typecheck, Build, Test & Audit)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: src/backend
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: src/backend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: TypeScript typecheck
+        run: npm run typecheck
+
+      - name: Build production bundle
+        run: npm run build
+
+      - name: Run unit & integration tests
+        run: npm test
+
+      - name: Audit production dependencies (High/Critical)
+        run: npm audit --omit=dev --audit-level=high
+
+  gateway-simulator:
+    name: Gateway Simulator (Typecheck & Test)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: src/gateway
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: src/gateway/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: TypeScript typecheck
+        run: npm run typecheck
+
+      - name: Run simulator tests
+        run: npm test
+
+  admin-portal:
+    name: Admin Portal (Typecheck & Build)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: src/admin-portal
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: src/admin-portal/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: TypeScript typecheck
+        run: npm run typecheck
+
+      - name: Build Vite SPA bundle
+        run: npm run build
+
+  terraform-static-check:
+    name: Terraform Static Check (fmt & validate)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.9.8"
+
+      - name: Terraform format check
+        run: terraform -chdir=infra/terraform fmt -check -recursive
+
+      - name: Validate trial environment (offline)
+        working-directory: infra/terraform/environments/trial
+        run: |
+          terraform init -backend=false -input=false
+          terraform validate
+
+      - name: Validate prod environment (offline)
+        working-directory: infra/terraform/environments/prod
+        run: |
+          terraform init -backend=false -input=false
+          terraform validate

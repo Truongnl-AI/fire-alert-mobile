@@ -1,0 +1,21 @@
+# Dependencies & build artifacts
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+
+# Environment & secrets (NEVER bake into image)
+.env
+.env.*
+*.pem
+*.key
+*.crt
+*.p8
+
+# Tests & local dev files
+src/**/*.test.ts
+vitest.config.*
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
